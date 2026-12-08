@@ -83,4 +83,5 @@ def get_job(job_id: str):
 def download(job_id: str):
     path = OUTPUT_PATHS.get(job_id)
     if not path or not path.exists():
-        raise HTTPException(404, "Output not ready
+        raise HTTPException(404, "Output not ready")
+    return FileResponse(path, media_type="application/pdf", filename=path.name)
