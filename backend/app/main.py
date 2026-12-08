@@ -1,0 +1,86 @@
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
+from .converters import SUPPORTED, to_pdf
+from .ocr import make_searchable
+
+BASE = Path(__file__).resolve().parent.parent / "storage"
+UPLOADS, OUTPUTS = BASE / "uploads", BASE / "outputs"
+UPLOADS.mkdir(parents=True, exist_ok=True)
+OUTPUTS.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="DocFlow", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# In-memory job store (swap for Redis/Postgres later)
+JOBS: dict[str, dict] = {}
+OUTPUT_PATHS: dict[str, Path] = {}  # kept private, never returned by the API
+
+
+def process(job_id: str, src: Path, original_name: str) -> None:
+    job = JOBS[job_id]
+    job["status"] = "processing"
+    start = time.perf_counter()
+    try:
+        work_dir = OUTPUTS / job_id
+        work_dir.mkdir(exist_ok=True)
+        pdf = to_pdf(src, work_dir)
+        final = work_dir / f"{Path(original_name).stem}_ocr.pdf"
+        job["pages"] = make_searchable(pdf, final)
+        OUTPUT_PATHS[job_id] = final
+        job["output_name"] = final.name
+        job["status"] = "done"
+    except Exception as e:
+        job["status"] = "failed"
+        job["error"] = str(e)
+    finally:
+        job["seconds"] = round(time.perf_counter() - start, 2)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/upload")
+async def upload(file: UploadFile, background: BackgroundTasks):
+    ext = Path(file.filename).suffix.lower()
+    if ext not in SUPPORTED:
+        raise HTTPException(400, f"Unsupported type {ext}. Allowed: {sorted(SUPPORTED)}")
+
+    job_id = uuid.uuid4().hex[:12]
+    src = UPLOADS / f"{job_id}{ext}"
+    src.write_bytes(await file.read())
+
+    JOBS[job_id] = {"id": job_id, "filename": file.filename, "status": "queued"}
+    background.add_task(process, job_id, src, file.filename)
+    return JOBS[job_id]
+
+
+@app.get("/jobs")
+def list_jobs():
+    return list(JOBS.values())
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: str):
+    if job_id not in JOBS:
+        raise HTTPException(404, "Job not found")
+    return JOBS[job_id]
+
+
+@app.get("/jobs/{job_id}/download")
+def download(job_id: str):
+    path = OUTPUT_PATHS.get(job_id)
+    if not path or not path.exists():
+        raise HTTPException(404, "Output not ready
