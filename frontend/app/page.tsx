@@ -93,12 +93,12 @@ export default function Home() {
         }`}
       >
         <p className="font-medium">Drop files here or click to browse</p>
-        <p className="mt-1 text-sm text-gray-500">PNG, JPG, TIFF, BMP, PDF</p>
+        <p className="mt-1 text-sm text-gray-500">PNG, JPG, TIFF, BMP, PDF, ZIP</p>
         <input
           ref={inputRef}
           type="file"
           multiple
-          accept=".png,.jpg,.jpeg,.tif,.tiff,.bmp,.pdf"
+          accept=".png,.jpg,.jpeg,.tif,.tiff,.bmp,.pdf,.zip"
           className="hidden"
           onChange={(e) => uploadFiles(e.target.files)}
         />
