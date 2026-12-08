@@ -14,7 +14,7 @@ UPLOADS, OUTPUTS = BASE / "uploads", BASE / "outputs"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 OUTPUTS.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="DocFlow", version="0.1.0")
+app = FastAPI(title="DocFlow", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
@@ -34,7 +34,9 @@ def process(job_id: str, src: Path, original_name: str) -> None:
     try:
         work_dir = OUTPUTS / job_id
         work_dir.mkdir(exist_ok=True)
-        pdf = to_pdf(src, work_dir)
+        pdf, skipped = to_pdf(src, work_dir)
+        if skipped:
+            job["skipped"] = skipped
         final = work_dir / f"{Path(original_name).stem}_ocr.pdf"
         job["pages"] = make_searchable(pdf, final)
         OUTPUT_PATHS[job_id] = final

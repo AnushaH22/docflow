@@ -12,6 +12,7 @@ type Job = {
   seconds?: number;
   output_name?: string;
   error?: string;
+  skipped?: string[];
 };
 
 const STATUS_STYLES: Record<Job["status"], string> = {
@@ -130,7 +131,18 @@ export default function Home() {
           )}
           {jobs.map((j) => (
             <tr key={j.id} className="border-b">
-              <td className="py-3">{j.filename}</td>
+              <td className="py-3">
+                {j.filename}
+                {j.status === "failed" && j.error && (
+                  <p className="mt-1 text-xs text-red-600">{j.error}</p>
+                )}
+                {j.skipped && j.skipped.length > 0 && (
+                  <p className="mt-1 text-xs text-amber-600">
+                    Skipped {j.skipped.length} unsupported file(s): {j.skipped.slice(0, 3).join(", ")}
+                    {j.skipped.length > 3 ? "…" : ""}
+                  </p>
+                )}
+              </td>
               <td>
                 <span
                   className={`rounded-full px-2 py-1 text-xs font-medium ${STATUS_STYLES[j.status]}`}

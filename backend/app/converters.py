@@ -22,12 +22,18 @@ def _single_to_pdf(src: Path) -> fitz.Document:
     raise ValueError(f"Unsupported file type: {ext}")
 
 
-def _zip_to_pdf(src: Path, out_dir: Path) -> fitz.Document:
-    """Extract supported files from a ZIP and merge them into one PDF."""
+def _zip_to_pdf(src: Path, out_dir: Path) -> tuple[fitz.Document, list[str]]:
+    """Extract supported files from a ZIP and merge them into one PDF.
+    Returns the merged PDF and the names of skipped (unsupported) files."""
     extract_dir = out_dir / "unzipped"
     extract_dir.mkdir(exist_ok=True)
 
     with zipfile.ZipFile(src) as zf:
+        files = [m for m in zf.infolist() if not m.is_dir()]
+        skipped = [
+            Path(m.filename).name for m in files
+            if Path(m.filename).suffix.lower() not in FILE_EXTS
+        ]
         members = [
             m for m in zf.infolist()
             if not m.is_dir()
@@ -35,7 +41,11 @@ def _zip_to_pdf(src: Path, out_dir: Path) -> fitz.Document:
             and Path(m.filename).suffix.lower() in FILE_EXTS
         ]
         if not members:
-            raise ValueError("ZIP contains no supported files")
+            allowed = ", ".join(sorted(FILE_EXTS))
+            raise ValueError(
+                f"ZIP has no supported files (found: {', '.join(skipped[:5]) or 'nothing'}). "
+                f"Supported: {allowed}"
+            )
         if len(members) > MAX_ZIP_FILES:
             raise ValueError(f"ZIP has more than {MAX_ZIP_FILES} files")
         if sum(m.file_size for m in members) > MAX_ZIP_BYTES:
@@ -47,15 +57,17 @@ def _zip_to_pdf(src: Path, out_dir: Path) -> fitz.Document:
             target = extract_dir / f"{i:03d}_{Path(m.filename).name}"
             target.write_bytes(zf.read(m))
             merged.insert_pdf(_single_to_pdf(target))
-    return merged
+    return merged, skipped
 
 
-def to_pdf(src: Path, out_dir: Path) -> Path:
-    """Convert a supported file (image, PDF or ZIP) to a single PDF."""
+def to_pdf(src: Path, out_dir: Path) -> tuple[Path, list[str]]:
+    """Convert a supported file (image, PDF or ZIP) to a single PDF.
+    Returns the PDF path and any files skipped inside a ZIP."""
     out = out_dir / f"{src.stem}.pdf"
+    skipped: list[str] = []
     if src.suffix.lower() == ".zip":
-        doc = _zip_to_pdf(src, out_dir)
+        doc, skipped = _zip_to_pdf(src, out_dir)
     else:
         doc = _single_to_pdf(src)
     doc.save(out)
-    return out
+    return out, skipped
