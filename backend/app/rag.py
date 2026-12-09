@@ -12,18 +12,29 @@ INDEX: dict = {}
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
-def split_text(text: str, max_words: int = 80, overlap: int = 20) -> list[str]:
-    words = text.split()
-    if not words:
-        return []
-    if max_words <= overlap:
-        raise ValueError("max_words must exceed overlap")
-    step = max_words - overlap
-    return [" ".join(words[i:i + max_words]) for i in range(0, len(words), step)]
-
-
 def split_sentences(text: str) -> list[str]:
+    text = " ".join(text.split())  # join lines broken by the PDF layout
     return [s.strip() for s in SENTENCE_SPLIT.split(text) if len(s.split()) >= 3]
+
+
+def split_text(text: str, max_words: int = 80) -> list[str]:
+    """Group whole sentences into chunks of about max_words.
+    Chunks never cut a sentence in half."""
+    chunks, current, count = [], [], 0
+    for sentence in split_sentences(text):
+        n = len(sentence.split())
+        if current and count + n > max_words:
+            chunks.append(" ".join(current))
+            current, count = [], 0
+        current.append(sentence)
+        count += n
+    if current:
+        chunks.append(" ".join(current))
+    return chunks
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"\W+", " ", text.lower()).strip()
 
 
 def index_pdf(job_id: str, pdf_path: Path) -> int:
@@ -68,18 +79,28 @@ def search(job_id: str, question: str, top_k: int = 3, max_sentences: int = 1) -
     q = vectorizer.transform([question])
     chunk_scores = cosine_similarity(q, vectors)[0]
 
-    results, seen = [], set()
-    for i in chunk_scores.argsort()[::-1]:
-        if chunk_scores[i] <= 0 or len(results) >= top_k:
+    candidates = []
+    for i in chunk_scores.argsort()[::-1][: top_k * 3]:
+        if chunk_scores[i] <= 0:
             break
         snippet, sentence_score = _best_sentences(vectorizer, q, chunks[i]["text"], max_sentences)
-        key = (chunks[i]["page"], snippet)
-        if key in seen:  # overlapping chunks can give the same sentence
-            continue
-        seen.add(key)
-        results.append({
+        candidates.append({
             "page": chunks[i]["page"],
             "snippet": snippet,
             "score": round(sentence_score or float(chunk_scores[i]), 4),
         })
+
+    # Best sentence first, so "answer" always matches the highest score
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+
+    # Drop repeated sentences (same text on another page counts as a repeat)
+    results, seen = [], set()
+    for c in candidates:
+        key = _normalize(c["snippet"])
+        if key in seen:
+            continue
+        seen.add(key)
+        results.append(c)
+        if len(results) >= top_k:
+            break
     return results
