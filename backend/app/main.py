@@ -8,13 +8,16 @@ from fastapi.responses import FileResponse
 
 from .converters import SUPPORTED, to_pdf
 from .ocr import make_searchable
+from .rag import INDEX, index_pdf
+from .rag_api import router as rag_router
 
 BASE = Path(__file__).resolve().parent.parent / "storage"
 UPLOADS, OUTPUTS = BASE / "uploads", BASE / "outputs"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 OUTPUTS.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="DocFlow", version="0.2.0")
+app = FastAPI(title="DocFlow", version="0.3.0")
+app.include_router(rag_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
@@ -22,9 +25,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory job store (swap for Redis/Postgres later)
 JOBS: dict[str, dict] = {}
-OUTPUT_PATHS: dict[str, Path] = {}  # kept private, never returned by the API
+OUTPUT_PATHS: dict[str, Path] = {}
 
 
 def process(job_id: str, src: Path, original_name: str) -> None:
@@ -42,9 +44,16 @@ def process(job_id: str, src: Path, original_name: str) -> None:
         OUTPUT_PATHS[job_id] = final
         job["output_name"] = final.name
         job["status"] = "done"
-    except Exception as e:
+        # Indexing errors should never invalidate a successful OCR output.
+        try:
+            job["chunks_indexed"] = index_pdf(job_id, final)
+            job["index_status"] = "ready" if job["chunks_indexed"] else "no_text"
+        except Exception as exc:
+            job["index_status"] = "failed"
+            job["index_error"] = str(exc)
+    except Exception as exc:
         job["status"] = "failed"
-        job["error"] = str(e)
+        job["error"] = str(exc)
     finally:
         job["seconds"] = round(time.perf_counter() - start, 2)
 
@@ -56,14 +65,14 @@ def health():
 
 @app.post("/upload")
 async def upload(file: UploadFile, background: BackgroundTasks):
+    if not file.filename:
+        raise HTTPException(400, "Filename required")
     ext = Path(file.filename).suffix.lower()
     if ext not in SUPPORTED:
         raise HTTPException(400, f"Unsupported type {ext}. Allowed: {sorted(SUPPORTED)}")
-
     job_id = uuid.uuid4().hex[:12]
     src = UPLOADS / f"{job_id}{ext}"
     src.write_bytes(await file.read())
-
     JOBS[job_id] = {"id": job_id, "filename": file.filename, "status": "queued"}
     background.add_task(process, job_id, src, file.filename)
     return JOBS[job_id]
