@@ -8,7 +8,9 @@ from fastapi.responses import FileResponse
 
 from .converters import SUPPORTED, to_pdf
 from .ocr import make_searchable
-from .rag import INDEX, index_pdf
+
+#rag part comes here with its imports
+from .rag import index_pdf
 from .rag_api import router as rag_router
 
 BASE = Path(__file__).resolve().parent.parent / "storage"
@@ -16,7 +18,7 @@ UPLOADS, OUTPUTS = BASE / "uploads", BASE / "outputs"
 UPLOADS.mkdir(parents=True, exist_ok=True)
 OUTPUTS.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="DocFlow", version="0.3.0")
+app = FastAPI(title="DocFlow", version="0.2.0")
 app.include_router(rag_router)
 app.add_middleware(
     CORSMiddleware,
@@ -25,8 +27,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# In-memory job store (swap for Redis/Postgres later)
 JOBS: dict[str, dict] = {}
-OUTPUT_PATHS: dict[str, Path] = {}
+OUTPUT_PATHS: dict[str, Path] = {}  # kept private, never returned by the API
 
 
 def process(job_id: str, src: Path, original_name: str) -> None:
@@ -41,19 +44,13 @@ def process(job_id: str, src: Path, original_name: str) -> None:
             job["skipped"] = skipped
         final = work_dir / f"{Path(original_name).stem}_ocr.pdf"
         job["pages"] = make_searchable(pdf, final)
+        job["chunks_indexed"] = index_pdf(job_id, final)
         OUTPUT_PATHS[job_id] = final
         job["output_name"] = final.name
         job["status"] = "done"
-        # Indexing errors should never invalidate a successful OCR output.
-        try:
-            job["chunks_indexed"] = index_pdf(job_id, final)
-            job["index_status"] = "ready" if job["chunks_indexed"] else "no_text"
-        except Exception as exc:
-            job["index_status"] = "failed"
-            job["index_error"] = str(exc)
-    except Exception as exc:
+    except Exception as e:
         job["status"] = "failed"
-        job["error"] = str(exc)
+        job["error"] = str(e)
     finally:
         job["seconds"] = round(time.perf_counter() - start, 2)
 
@@ -65,14 +62,14 @@ def health():
 
 @app.post("/upload")
 async def upload(file: UploadFile, background: BackgroundTasks):
-    if not file.filename:
-        raise HTTPException(400, "Filename required")
     ext = Path(file.filename).suffix.lower()
     if ext not in SUPPORTED:
         raise HTTPException(400, f"Unsupported type {ext}. Allowed: {sorted(SUPPORTED)}")
+
     job_id = uuid.uuid4().hex[:12]
     src = UPLOADS / f"{job_id}{ext}"
     src.write_bytes(await file.read())
+
     JOBS[job_id] = {"id": job_id, "filename": file.filename, "status": "queued"}
     background.add_task(process, job_id, src, file.filename)
     return JOBS[job_id]
@@ -90,9 +87,18 @@ def get_job(job_id: str):
     return JOBS[job_id]
 
 
+# In backend/app/main.py, replace the whole download() function with this.
+# ?inline=1 opens the PDF in the browser (so #page=N links work);
+# without it, the file downloads as before.
+
 @app.get("/jobs/{job_id}/download")
-def download(job_id: str):
+def download(job_id: str, inline: bool = False):
     path = OUTPUT_PATHS.get(job_id)
     if not path or not path.exists():
         raise HTTPException(404, "Output not ready")
-    return FileResponse(path, media_type="application/pdf", filename=path.name)
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=path.name,
+        content_disposition_type="inline" if inline else "attachment",
+    )
