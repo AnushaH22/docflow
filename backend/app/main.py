@@ -1,7 +1,7 @@
 import time
 import uuid
 from pathlib import Path
-
+import os
 from fastapi import BackgroundTasks, FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -20,9 +20,10 @@ OUTPUTS.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="DocFlow", version="0.2.0")
 app.include_router(rag_router)
+ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
     allow_methods=["*"],
     allow_headers=["*"],
 )
