@@ -21,6 +21,7 @@ OUTPUTS.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="DocFlow", version="0.2.0")
 app.include_router(rag_router)
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in ALLOWED_ORIGINS if o.strip()],
@@ -69,7 +70,10 @@ async def upload(file: UploadFile, background: BackgroundTasks):
 
     job_id = uuid.uuid4().hex[:12]
     src = UPLOADS / f"{job_id}{ext}"
-    src.write_bytes(await file.read())
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(413, f"File too large. Maximum size is {MAX_UPLOAD_MB} MB.")
+    src.write_bytes(data)
 
     JOBS[job_id] = {"id": job_id, "filename": file.filename, "status": "queued"}
     background.add_task(process, job_id, src, file.filename)

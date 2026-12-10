@@ -54,3 +54,10 @@ def test_jobs_list(client, samples):
     upload(client, "a.png", samples["png"]())
     upload(client, "b.png", samples["png"]())
     assert len(client.get("/jobs").json()) == 2
+
+def test_upload_too_large_rejected(client, monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main, "MAX_UPLOAD_MB", 1)
+    res = upload(client, "big.png", b"0" * (2 * 1024 * 1024))
+    assert res.status_code == 413
+    assert "too large" in res.json()["detail"]
